@@ -312,10 +312,14 @@ const homeHeaderEl = document.getElementById("home-header");
 const appHeaderEl = document.getElementById("app-header");
 const homeDarkModeBtnEl = document.getElementById("home-darkmode-btn");
 const homeNotificationsBtnEl = document.getElementById("home-notifications-btn");
+const aiSettingsProviderTabsEl = document.getElementById("ai-settings-provider-tabs");
+const aiSettingsGetKeyLinkEl = document.getElementById("ai-settings-get-key-link");
 const aiSettingsKeyInputEl = document.getElementById("ai-settings-key-input");
 const aiSettingsStatusEl = document.getElementById("ai-settings-status");
 const aiSettingsSaveBtnEl = document.getElementById("ai-settings-save-btn");
 const aiSettingsRemoveBtnEl = document.getElementById("ai-settings-remove-btn");
+const aiSettingsActiveRowEl = document.getElementById("ai-settings-active-row");
+const aiSettingsActiveSelectEl = document.getElementById("ai-settings-active-select");
 const notificationsCardEl = document.getElementById("notifications-card");
 const notifDailyToggleEl = document.getElementById("notif-daily-toggle");
 const notifStreakToggleEl = document.getElementById("notif-streak-toggle");
@@ -3576,12 +3580,97 @@ async function callClaudeAPI(apiKey, systemPrompt, userPrompt) {
   return textBlock.text;
 }
 
+// --- Chamada à API do Gemini (Google) ---
+//
+// Usa o endpoint "generateContent" (o formato mais antigo e bem documentado
+// da API do Gemini, não a "Interactions API" mais nova) -- de propósito,
+// porque a documentação oficial (ai.google.dev) não ficou acessível durante
+// o desenvolvimento pra confirmar com certeza o formato exato da API nova.
+// "generateContent" é estável e amplamente documentado há anos, reduzindo o
+// risco de quebrar silenciosamente com a chave de um usuário de verdade.
+// Modelo flash-lite: rápido e barato, equivalente ao Haiku da Anthropic.
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+
+async function callGeminiAPI(apiKey, systemPrompt, userPrompt) {
+  const response = await fetch(GEMINI_API_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ parts: [{ text: userPrompt }] }],
+      generationConfig: { maxOutputTokens: 1024 },
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const message = (errBody && errBody.error && errBody.error.message) || `Erro ${response.status} na API da IA`;
+    throw new Error(message);
+  }
+
+  const data = await response.json();
+  const candidate = (data.candidates || [])[0];
+  const text = candidate && candidate.content && candidate.content.parts && candidate.content.parts.map((p) => p.text || "").join("");
+  if (!text) throw new Error("A IA não devolveu nenhum texto");
+  return text;
+}
+
+// Metadados de cada provedor suportado -- usados tanto pela tela de
+// configurações (abas, link pra criar chave, placeholder) quanto pra
+// escolher qual função de chamada usar.
+const AI_PROVIDERS = {
+  claude: {
+    label: "Claude",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    placeholder: "sk-ant-...",
+    call: callClaudeAPI,
+  },
+  gemini: {
+    label: "Gemini",
+    keyUrl: "https://aistudio.google.com/app/apikey",
+    placeholder: "AIza...",
+    call: callGeminiAPI,
+  },
+};
+
+async function callAiProvider(provider, apiKey, systemPrompt, userPrompt) {
+  return AI_PROVIDERS[provider].call(apiKey, systemPrompt, userPrompt);
+}
+
+// Entre os provedores que o usuário já configurou (tem chave salva), qual
+// usar nos recursos de IA do app -- segue a preferência salva (ver tela de
+// configurações) quando ela ainda aponta pra um provedor com chave; senão,
+// cai no primeiro configurado nesta ordem fixa. Retorna null se nenhum
+// provedor tiver chave configurada.
+const AI_ACTIVE_PROVIDER_STORAGE_KEY = "ingles-biblia.ai-active-provider";
+
+async function getActiveAiProvider() {
+  const configured = [];
+  for (const provider of Object.keys(AI_PROVIDERS)) {
+    if (await getAiApiKey(provider)) configured.push(provider);
+  }
+  if (configured.length === 0) return null;
+
+  let preferred = null;
+  try {
+    preferred = localStorage.getItem(AI_ACTIVE_PROVIDER_STORAGE_KEY);
+  } catch (err) {
+    // localStorage indisponível -- segue sem preferência salva
+  }
+  return configured.includes(preferred) ? preferred : configured[0];
+}
+
 // Pede pra IA explicar o TRECHO selecionado (não o versículo inteiro),
 // usando o versículo completo (inglês + português) só como contexto. A
 // resposta vem organizada em 4 seções fixas, que depois são separadas por
 // parseAiPassageExplanation -- formato pedido no próprio prompt, sem
 // depender de "structured outputs" pra manter a chamada simples (raw HTTP).
-const CLAUDE_UNDERSTAND_SYSTEM_PROMPT = `Você ajuda um estudante brasileiro de inglês que está lendo a Bíblia a entender um TRECHO específico que ele selecionou dentro de um versículo.
+const AI_UNDERSTAND_SYSTEM_PROMPT = `Você ajuda um estudante brasileiro de inglês que está lendo a Bíblia a entender um TRECHO específico que ele selecionou dentro de um versículo.
 Responda SEMPRE em português do Brasil, de forma direta e didática, sem saudação nem comentário fora do pedido.
 Organize a resposta EXATAMENTE nestas 4 seções, cada uma numa linha própria, com o cabeçalho entre colchetes seguido de dois-pontos:
 [TRADUÇÃO]: a tradução natural do TRECHO selecionado para o português (não o versículo inteiro, só o trecho).
@@ -3622,20 +3711,20 @@ function parseAiPassageExplanation(text) {
   return sections;
 }
 
-function buildAiUnderstandSection(bodyBuilder) {
-  return buildUnderstandItem("✨ Explicação da IA (Claude)", bodyBuilder, true);
+function buildAiUnderstandSection(providerLabel, bodyBuilder) {
+  return buildUnderstandItem(`✨ Explicação da IA (${providerLabel})`, bodyBuilder, true);
 }
 
-function buildAiLoadingSection() {
-  return buildAiUnderstandSection((body) => {
+function buildAiLoadingSection(providerLabel) {
+  return buildAiUnderstandSection(providerLabel, (body) => {
     const p = document.createElement("p");
     p.textContent = "Pensando…";
     body.appendChild(p);
   });
 }
 
-function buildAiResultSection(parsedSections, rawText) {
-  return buildAiUnderstandSection((body) => {
+function buildAiResultSection(providerLabel, parsedSections, rawText) {
+  return buildAiUnderstandSection(providerLabel, (body) => {
     let anySection = false;
     for (const [key, label] of Object.entries(AI_PASSAGE_SECTION_LABELS)) {
       if (!parsedSections[key]) continue;
@@ -3654,13 +3743,13 @@ function buildAiResultSection(parsedSections, rawText) {
     }
     const disclaimer = document.createElement("p");
     disclaimer.className = "understand-ai-disclaimer";
-    disclaimer.textContent = "Gerado por IA (Claude) — pode conter erros, confira com atenção.";
+    disclaimer.textContent = `Gerado por IA (${providerLabel}) — pode conter erros, confira com atenção.`;
     body.appendChild(disclaimer);
   });
 }
 
-function buildAiErrorSection(message) {
-  return buildAiUnderstandSection((body) => {
+function buildAiErrorSection(providerLabel, message) {
+  return buildAiUnderstandSection(providerLabel, (body) => {
     const p = document.createElement("p");
     p.textContent = `Não foi possível obter a explicação da IA agora (${message}). A análise abaixo continua disponível normalmente.`;
     body.appendChild(p);
@@ -4196,7 +4285,6 @@ async function openUnderstandPanel() {
   currentUnderstandContext.analysis = analysis;
   renderUnderstandSections(context, analysis);
 
-  understandAiBtnEl.textContent = "✨ Perguntar à IA (Claude)";
   understandAiBtnEl.disabled = false;
   understandAiBtnEl.hidden = true; // só aparece se houver chave configurada, checado abaixo
 
@@ -4204,11 +4292,12 @@ async function openUnderstandPanel() {
   hideSelectionBar();
   understandOverlayEl.hidden = false;
 
-  const apiKey = await getAiApiKey("claude");
+  const activeProvider = await getActiveAiProvider();
   // Evita reaparecer o botão fora de hora caso o usuário já tenha fechado
   // o painel (ou aberto outro trecho) enquanto essa checagem rodava.
   if (currentUnderstandContext !== context) return;
-  understandAiBtnEl.hidden = !apiKey;
+  understandAiBtnEl.hidden = !activeProvider;
+  if (activeProvider) understandAiBtnEl.textContent = `✨ Perguntar à IA (${AI_PROVIDERS[activeProvider].label})`;
 }
 
 function closeUnderstandPanel() {
@@ -4217,14 +4306,20 @@ function closeUnderstandPanel() {
   currentUnderstandContext = null;
 }
 
-// Só aparece quando o usuário tem uma chave de API do Claude configurada
-// (ver openUnderstandPanel) -- sem chave, o painel continua exatamente como
-// sempre foi (análise local + link de busca no Google quando necessário).
+// Só aparece quando o usuário tem pelo menos um provedor de IA configurado
+// (ver openUnderstandPanel) -- sem chave nenhuma, o painel continua
+// exatamente como sempre foi (análise local + link de busca no Google
+// quando necessário).
 understandAiBtnEl.addEventListener("click", async () => {
   if (!currentUnderstandContext) return;
   const context = currentUnderstandContext;
 
-  const apiKey = await getAiApiKey("claude");
+  const activeProvider = await getActiveAiProvider();
+  if (!activeProvider) {
+    understandAiBtnEl.hidden = true;
+    return;
+  }
+  const apiKey = await getAiApiKey(activeProvider);
   if (!apiKey) {
     understandAiBtnEl.hidden = true;
     return;
@@ -4233,21 +4328,21 @@ understandAiBtnEl.addEventListener("click", async () => {
   understandAiBtnEl.disabled = true;
   understandAiBtnEl.textContent = "Pensando…";
 
-  const loadingItem = buildAiLoadingSection();
+  const loadingItem = buildAiLoadingSection(AI_PROVIDERS[activeProvider].label);
   understandSectionsEl.prepend(loadingItem);
 
   try {
-    const rawText = await callClaudeAPI(apiKey, CLAUDE_UNDERSTAND_SYSTEM_PROMPT, buildPassagePrompt(context));
+    const rawText = await callAiProvider(activeProvider, apiKey, AI_UNDERSTAND_SYSTEM_PROMPT, buildPassagePrompt(context));
     const parsed = parseAiPassageExplanation(rawText);
     if (currentUnderstandContext === context) {
-      loadingItem.replaceWith(buildAiResultSection(parsed, rawText));
+      loadingItem.replaceWith(buildAiResultSection(AI_PROVIDERS[activeProvider].label, parsed, rawText));
       // A IA já cobre tradução/significado/gramática -- o link de busca no
       // Google só servia pra isso quando a análise local não tinha nada.
       understandFallbackEl.hidden = true;
     }
   } catch (err) {
     if (currentUnderstandContext === context) {
-      loadingItem.replaceWith(buildAiErrorSection(err.message || "erro desconhecido"));
+      loadingItem.replaceWith(buildAiErrorSection(AI_PROVIDERS[activeProvider].label, err.message || "erro desconhecido"));
     }
   } finally {
     if (currentUnderstandContext === context) {
@@ -5546,7 +5641,12 @@ homeAvatarBtnEl.addEventListener("click", () => {
   document.getElementById("account-card").scrollIntoView({ behavior: "smooth", block: "center" });
 });
 
-// --- Configurações da IA (chave de API do Claude) ---
+// --- Configurações da IA (chave de API por provedor) ---
+
+// Qual provedor está selecionado nas ABAS da tela de configurações agora --
+// não confundir com o "provedor ativo no app" (getActiveAiProvider), que é
+// o que o botão "Perguntar à IA" realmente usa.
+let currentSettingsProvider = "claude";
 
 function setAiSettingsStatus(text, variant) {
   aiSettingsStatusEl.textContent = text;
@@ -5554,18 +5654,56 @@ function setAiSettingsStatus(text, variant) {
   aiSettingsStatusEl.classList.toggle("ai-settings-status--error", variant === "error");
 }
 
-async function refreshAiSettingsUI() {
-  const apiKey = await getAiApiKey("claude");
-  if (apiKey) {
-    setAiSettingsStatus("✓ Chave configurada", "active");
-    aiSettingsRemoveBtnEl.hidden = false;
-    aiSettingsKeyInputEl.value = "";
-    aiSettingsKeyInputEl.placeholder = "sk-ant-••••••••  (já salva -- cole outra pra trocar)";
-  } else {
-    setAiSettingsStatus("Nenhuma chave configurada — o app usa só os recursos gratuitos de sempre.", null);
-    aiSettingsRemoveBtnEl.hidden = true;
-    aiSettingsKeyInputEl.placeholder = "sk-ant-...";
+function updateAiSettingsProviderTabs() {
+  for (const tab of aiSettingsProviderTabsEl.querySelectorAll(".ai-settings-provider-tab")) {
+    tab.setAttribute("aria-pressed", String(tab.dataset.provider === currentSettingsProvider));
   }
+  const provider = AI_PROVIDERS[currentSettingsProvider];
+  aiSettingsGetKeyLinkEl.href = provider.keyUrl;
+}
+
+async function refreshAiSettingsUI() {
+  updateAiSettingsProviderTabs();
+  const provider = AI_PROVIDERS[currentSettingsProvider];
+  const apiKey = await getAiApiKey(currentSettingsProvider);
+  aiSettingsKeyInputEl.value = "";
+  if (apiKey) {
+    setAiSettingsStatus(`✓ Chave do ${provider.label} configurada`, "active");
+    aiSettingsRemoveBtnEl.hidden = false;
+    aiSettingsKeyInputEl.placeholder = `${provider.placeholder}  (já salva -- cole outra pra trocar)`;
+  } else {
+    setAiSettingsStatus(`Nenhuma chave do ${provider.label} configurada — o app usa só os recursos gratuitos de sempre.`, null);
+    aiSettingsRemoveBtnEl.hidden = true;
+    aiSettingsKeyInputEl.placeholder = provider.placeholder;
+  }
+
+  // "IA usada no app": só aparece quando há mais de um provedor configurado
+  // ao mesmo tempo -- com 0 ou 1, não há nada pra escolher.
+  const configuredProviders = [];
+  for (const key of Object.keys(AI_PROVIDERS)) {
+    if (await getAiApiKey(key)) configuredProviders.push(key);
+  }
+  if (configuredProviders.length < 2) {
+    aiSettingsActiveRowEl.hidden = true;
+  } else {
+    aiSettingsActiveRowEl.hidden = false;
+    const activeProvider = await getActiveAiProvider();
+    aiSettingsActiveSelectEl.innerHTML = "";
+    for (const key of configuredProviders) {
+      const option = document.createElement("option");
+      option.value = key;
+      option.textContent = AI_PROVIDERS[key].label;
+      option.selected = key === activeProvider;
+      aiSettingsActiveSelectEl.appendChild(option);
+    }
+  }
+}
+
+for (const tab of aiSettingsProviderTabsEl.querySelectorAll(".ai-settings-provider-tab")) {
+  tab.addEventListener("click", () => {
+    currentSettingsProvider = tab.dataset.provider;
+    refreshAiSettingsUI();
+  });
 }
 
 aiSettingsSaveBtnEl.addEventListener("click", async () => {
@@ -5574,9 +5712,9 @@ aiSettingsSaveBtnEl.addEventListener("click", async () => {
 
   aiSettingsSaveBtnEl.disabled = true;
   try {
-    await saveAiApiKey("claude", value);
+    await saveAiApiKey(currentSettingsProvider, value);
     await refreshAiSettingsUI();
-    showToast("Chave de IA salva neste aparelho.");
+    showToast(`Chave do ${AI_PROVIDERS[currentSettingsProvider].label} salva neste aparelho.`);
   } catch (err) {
     setAiSettingsStatus("Não foi possível salvar a chave neste aparelho.", "error");
   } finally {
@@ -5585,9 +5723,17 @@ aiSettingsSaveBtnEl.addEventListener("click", async () => {
 });
 
 aiSettingsRemoveBtnEl.addEventListener("click", async () => {
-  await removeAiApiKey("claude");
+  await removeAiApiKey(currentSettingsProvider);
   await refreshAiSettingsUI();
-  showToast("Chave de IA removida.");
+  showToast(`Chave do ${AI_PROVIDERS[currentSettingsProvider].label} removida.`);
+});
+
+aiSettingsActiveSelectEl.addEventListener("change", () => {
+  try {
+    localStorage.setItem(AI_ACTIVE_PROVIDER_STORAGE_KEY, aiSettingsActiveSelectEl.value);
+  } catch (err) {
+    // localStorage indisponível -- a preferência só não persiste
+  }
 });
 
 refreshAiSettingsUI();

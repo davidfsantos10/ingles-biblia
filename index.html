@@ -318,23 +318,34 @@
       <div class="home-card" id="ai-settings-card">
         <p class="home-ac-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg>
-          IA (CLAUDE)
+          IA
         </p>
         <p class="ai-settings-intro">
-          Cole sua própria chave de API da Anthropic (Claude) para que o app use uma IA de verdade ao explicar
-          trechos selecionados — tradução, significado e gramática mais ricos. Sua chave fica guardada só neste
-          aparelho, de forma criptografada, e nunca é enviada para nossos servidores: as chamadas vão direto do
-          seu celular para a Anthropic.
+          Cole sua própria chave de API para que o app use uma IA de verdade ao explicar trechos selecionados —
+          tradução, significado e gramática mais ricos. Sua chave fica guardada só neste aparelho, de forma
+          criptografada, e nunca é enviada para nossos servidores: as chamadas vão direto do seu celular para o
+          provedor escolhido.
         </p>
-        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" class="ai-settings-get-key-link">Criar uma chave de API gratuita &#8594;</a>
+
+        <div id="ai-settings-provider-tabs" class="ai-settings-provider-tabs">
+          <button type="button" class="ai-settings-provider-tab" data-provider="claude">Claude</button>
+          <button type="button" class="ai-settings-provider-tab" data-provider="gemini">Gemini</button>
+        </div>
+
+        <a href="#" target="_blank" rel="noopener" id="ai-settings-get-key-link" class="ai-settings-get-key-link">Criar uma chave de API gratuita &#8594;</a>
 
         <div class="ai-settings-field-row">
-          <input type="password" id="ai-settings-key-input" class="auth-modal-input" placeholder="sk-ant-..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <input type="password" id="ai-settings-key-input" class="auth-modal-input" placeholder="" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
         </div>
         <p id="ai-settings-status" class="ai-settings-status"></p>
         <div class="ai-settings-actions">
           <button type="button" id="ai-settings-save-btn" class="ai-settings-save-btn">Salvar chave</button>
           <button type="button" id="ai-settings-remove-btn" class="ai-settings-remove-btn" hidden>Remover chave</button>
+        </div>
+
+        <div id="ai-settings-active-row" class="ai-settings-active-row" hidden>
+          <label for="ai-settings-active-select" class="ai-settings-active-label">IA usada no app:</label>
+          <select id="ai-settings-active-select" class="ai-settings-active-select"></select>
         </div>
       </div>
 
