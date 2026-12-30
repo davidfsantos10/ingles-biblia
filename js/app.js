@@ -3662,10 +3662,14 @@ async function nativeHttpPost(url, headers, bodyObject) {
 // projetos novos, mas a própria documentação confirma que, pra chamadas
 // avulsas e simples como esta, a Chat Completions continua plenamente
 // suportada; preferi o formato mais antigo e estável por segurança (ver
-// decisão de usar o generateContent do Gemini pelo mesmo motivo). Modelo
-// "nano": o mais rápido e barato da linha GPT-5.
+// decisão de usar o generateContent do Gemini pelo mesmo motivo). "gpt-5-nano"
+// (modelo "nano" original, mais rápido e barato da linha GPT-5) foi
+// desativado pela OpenAI em 11/12/2026 -- "gpt-6-luna" é o sucessor
+// indicado pra esse mesmo nível (rápido/barato); se a OpenAI desativar esse
+// também no futuro, o erro da API chega claro ("model ... has been
+// deprecated") no campo de erro, então é só trocar o nome aqui de novo.
 const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
-const OPENAI_MODEL = "gpt-5-nano";
+const OPENAI_MODEL = "gpt-6-luna";
 
 async function callOpenAiAPI(apiKey, systemPrompt, userPrompt) {
   const data = await nativeHttpPost(
