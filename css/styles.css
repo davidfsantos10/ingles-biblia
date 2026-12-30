@@ -1519,12 +1519,14 @@ main {
 
 .ai-settings-provider-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-bottom: 0.7rem;
 }
 
 .ai-settings-provider-tab {
-  flex: 1;
+  flex: 1 1 calc(50% - 0.25rem);
+  min-width: 6.5rem;
   padding: 8px;
   border-radius: 12px;
   border: 1.5px solid var(--color-border);

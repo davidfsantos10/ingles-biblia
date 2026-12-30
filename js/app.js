@@ -3620,6 +3620,105 @@ async function callGeminiAPI(apiKey, systemPrompt, userPrompt) {
   return text;
 }
 
+// --- Chamada HTTP nativa (contorna bloqueio de CORS) ---
+//
+// A OpenAI (e, possivelmente, a DeepSeek) não libera chamada direta vinda de
+// navegador/WebView comum -- ao contrário da Anthropic (cabeçalho especial)
+// e do Gemini, que aceitam de boa. O plugin nativo `CapacitorHttp` (já
+// embutido no @capacitor/core, sem precisar instalar nada a mais) faz a
+// requisição pela camada nativa do Android, por fora do WebView -- esse
+// bloqueio é uma regra do NAVEGADOR, então deixa de existir nesse caminho.
+async function nativeHttpPost(url, headers, bodyObject) {
+  const capacitor = window.Capacitor;
+  const isNative = !!(capacitor && capacitor.isNativePlatform && capacitor.isNativePlatform());
+  const httpPlugin = isNative && capacitor.Plugins && capacitor.Plugins.CapacitorHttp;
+
+  if (httpPlugin) {
+    const response = await httpPlugin.post({ url, headers, data: bodyObject });
+    if (response.status < 200 || response.status >= 300) {
+      const message = (response.data && response.data.error && response.data.error.message) || `Erro ${response.status} na API da IA`;
+      throw new Error(message);
+    }
+    return response.data;
+  }
+
+  // Fora do app nativo (ex.: este mesmo código rodando num navegador comum)
+  // não existe esse atalho -- sujeito ao mesmo bloqueio de CORS nesse caso.
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(bodyObject),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = (data && data.error && data.error.message) || `Erro ${response.status} na API da IA`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+// --- Chamada à API do ChatGPT (OpenAI) ---
+//
+// Chat Completions -- a OpenAI recomenda a "Responses API" (mais nova) pra
+// projetos novos, mas a própria documentação confirma que, pra chamadas
+// avulsas e simples como esta, a Chat Completions continua plenamente
+// suportada; preferi o formato mais antigo e estável por segurança (ver
+// decisão de usar o generateContent do Gemini pelo mesmo motivo). Modelo
+// "nano": o mais rápido e barato da linha GPT-5.
+const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
+const OPENAI_MODEL = "gpt-5-nano";
+
+async function callOpenAiAPI(apiKey, systemPrompt, userPrompt) {
+  const data = await nativeHttpPost(
+    OPENAI_API_URL,
+    { authorization: `Bearer ${apiKey}` },
+    {
+      model: OPENAI_MODEL,
+      // Modelos da linha GPT-5 rejeitam "max_tokens" (precisa ser
+      // "max_completion_tokens") e podem devolver resposta vazia se o
+      // orçamento de tokens for consumido todo pelo raciocínio interno --
+      // "reasoning_effort: minimal" evita isso numa tarefa simples como esta.
+      max_completion_tokens: 2048,
+      reasoning_effort: "minimal",
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    }
+  );
+
+  const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (!text) throw new Error("A IA não devolveu nenhum texto");
+  return text;
+}
+
+// --- Chamada à API do DeepSeek ---
+//
+// API compatível com o formato da OpenAI (mesmo formato de requisição/
+// resposta), só muda o endereço e o modelo.
+const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
+const DEEPSEEK_MODEL = "deepseek-v4-flash";
+
+async function callDeepSeekAPI(apiKey, systemPrompt, userPrompt) {
+  const data = await nativeHttpPost(
+    DEEPSEEK_API_URL,
+    { authorization: `Bearer ${apiKey}` },
+    {
+      model: DEEPSEEK_MODEL,
+      max_tokens: 1024,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    }
+  );
+
+  const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (!text) throw new Error("A IA não devolveu nenhum texto");
+  return text;
+}
+
 // Metadados de cada provedor suportado -- usados tanto pela tela de
 // configurações (abas, link pra criar chave, placeholder) quanto pra
 // escolher qual função de chamada usar.
@@ -3635,6 +3734,18 @@ const AI_PROVIDERS = {
     keyUrl: "https://aistudio.google.com/app/apikey",
     placeholder: "AIza...",
     call: callGeminiAPI,
+  },
+  openai: {
+    label: "ChatGPT",
+    keyUrl: "https://platform.openai.com/api-keys",
+    placeholder: "sk-...",
+    call: callOpenAiAPI,
+  },
+  deepseek: {
+    label: "DeepSeek",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+    placeholder: "sk-...",
+    call: callDeepSeekAPI,
   },
 };
 
