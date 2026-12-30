@@ -1544,36 +1544,6 @@ main {
   background: var(--color-accent-soft);
 }
 
-.ai-settings-active-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.8rem;
-  padding-top: 0.8rem;
-  border-top: 1px solid var(--color-border);
-}
-
-.ai-settings-active-row[hidden] {
-  display: none;
-}
-
-.ai-settings-active-label {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--color-text-muted);
-}
-
-.ai-settings-active-select {
-  flex: 1;
-  padding: 6px 8px;
-  border-radius: 10px;
-  border: 1.5px solid var(--color-border);
-  background: var(--color-bg);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 12px;
-}
-
 .ai-settings-get-key-link {
   display: inline-block;
   margin-bottom: 0.9rem;
@@ -3891,17 +3861,22 @@ main {
   border-color: var(--color-accent);
 }
 
-.understand-ai-btn {
-  align-self: flex-start;
+.understand-ai-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   margin-top: 0.6rem;
+}
+
+.understand-ai-btn {
   font-family: var(--font-ui);
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   font-weight: 800;
   color: #fff;
   background: linear-gradient(135deg, var(--color-accent), #8e5bd9);
   border: none;
-  border-radius: 0.6rem;
-  padding: 0.6rem 1rem;
+  border-radius: 999px;
+  padding: 0.55rem 0.95rem;
   cursor: pointer;
 }
 

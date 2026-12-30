@@ -230,7 +230,7 @@ const understandVersionBadgeEl = document.getElementById("understand-version-bad
 const understandReferenceEl = document.getElementById("understand-reference");
 const understandSelectedTextEl = document.getElementById("understand-selected-text");
 const understandListenBtnEl = document.getElementById("understand-listen-btn");
-const understandAiBtnEl = document.getElementById("understand-ai-btn");
+const understandAiButtonsEl = document.getElementById("understand-ai-buttons");
 const understandSectionsEl = document.getElementById("understand-sections");
 const understandFallbackEl = document.getElementById("understand-fallback");
 const understandSaveBtnEl = document.getElementById("understand-save-btn");
@@ -318,8 +318,6 @@ const aiSettingsKeyInputEl = document.getElementById("ai-settings-key-input");
 const aiSettingsStatusEl = document.getElementById("ai-settings-status");
 const aiSettingsSaveBtnEl = document.getElementById("ai-settings-save-btn");
 const aiSettingsRemoveBtnEl = document.getElementById("ai-settings-remove-btn");
-const aiSettingsActiveRowEl = document.getElementById("ai-settings-active-row");
-const aiSettingsActiveSelectEl = document.getElementById("ai-settings-active-select");
 const notificationsCardEl = document.getElementById("notifications-card");
 const notifDailyToggleEl = document.getElementById("notif-daily-toggle");
 const notifStreakToggleEl = document.getElementById("notif-streak-toggle");
@@ -3753,27 +3751,16 @@ async function callAiProvider(provider, apiKey, systemPrompt, userPrompt) {
   return AI_PROVIDERS[provider].call(apiKey, systemPrompt, userPrompt);
 }
 
-// Entre os provedores que o usuário já configurou (tem chave salva), qual
-// usar nos recursos de IA do app -- segue a preferência salva (ver tela de
-// configurações) quando ela ainda aponta pra um provedor com chave; senão,
-// cai no primeiro configurado nesta ordem fixa. Retorna null se nenhum
-// provedor tiver chave configurada.
-const AI_ACTIVE_PROVIDER_STORAGE_KEY = "ingles-biblia.ai-active-provider";
-
-async function getActiveAiProvider() {
+// Quais provedores o usuário já configurou (tem chave salva) -- usado pelo
+// painel "Entender trecho" pra mostrar um botão pra cada um (o usuário
+// escolhe, na hora, qual IA quer perguntar, podendo até comparar as
+// respostas de mais de uma pro mesmo trecho).
+async function getConfiguredAiProviders() {
   const configured = [];
   for (const provider of Object.keys(AI_PROVIDERS)) {
     if (await getAiApiKey(provider)) configured.push(provider);
   }
-  if (configured.length === 0) return null;
-
-  let preferred = null;
-  try {
-    preferred = localStorage.getItem(AI_ACTIVE_PROVIDER_STORAGE_KEY);
-  } catch (err) {
-    // localStorage indisponível -- segue sem preferência salva
-  }
-  return configured.includes(preferred) ? preferred : configured[0];
+  return configured;
 }
 
 // Pede pra IA explicar o TRECHO selecionado (não o versículo inteiro),
@@ -4396,72 +4383,77 @@ async function openUnderstandPanel() {
   currentUnderstandContext.analysis = analysis;
   renderUnderstandSections(context, analysis);
 
-  understandAiBtnEl.disabled = false;
-  understandAiBtnEl.hidden = true; // só aparece se houver chave configurada, checado abaixo
+  understandAiButtonsEl.innerHTML = ""; // populado abaixo, um botão por provedor configurado
 
   window.getSelection().removeAllRanges();
   hideSelectionBar();
   understandOverlayEl.hidden = false;
 
-  const activeProvider = await getActiveAiProvider();
-  // Evita reaparecer o botão fora de hora caso o usuário já tenha fechado
-  // o painel (ou aberto outro trecho) enquanto essa checagem rodava.
+  const configuredProviders = await getConfiguredAiProviders();
+  // Evita popular o grupo de botões fora de hora caso o usuário já tenha
+  // fechado o painel (ou aberto outro trecho) enquanto essa checagem rodava.
   if (currentUnderstandContext !== context) return;
-  understandAiBtnEl.hidden = !activeProvider;
-  if (activeProvider) understandAiBtnEl.textContent = `✨ Perguntar à IA (${AI_PROVIDERS[activeProvider].label})`;
+  for (const provider of configuredProviders) {
+    understandAiButtonsEl.appendChild(buildAskAiButton(provider, context));
+  }
 }
 
 function closeUnderstandPanel() {
   understandOverlayEl.hidden = true;
   understandSectionsEl.innerHTML = "";
+  understandAiButtonsEl.innerHTML = "";
   currentUnderstandContext = null;
 }
 
-// Só aparece quando o usuário tem pelo menos um provedor de IA configurado
-// (ver openUnderstandPanel) -- sem chave nenhuma, o painel continua
-// exatamente como sempre foi (análise local + link de busca no Google
-// quando necessário).
-understandAiBtnEl.addEventListener("click", async () => {
-  if (!currentUnderstandContext) return;
-  const context = currentUnderstandContext;
+// Um botão por provedor de IA configurado (ver openUnderstandPanel) -- o
+// usuário escolhe, na hora, qual IA perguntar sobre o trecho, podendo até
+// clicar em mais de um botão pra comparar as respostas (cada clique
+// ACRESCENTA uma seção nova, sem substituir a anterior). Sem nenhuma chave
+// configurada, nenhum botão aparece e o painel continua exatamente como
+// sempre foi (análise local + link de busca no Google quando necessário).
+function buildAskAiButton(provider, context) {
+  const providerLabel = AI_PROVIDERS[provider].label;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "understand-ai-btn";
+  btn.textContent = `✨ ${providerLabel}`;
 
-  const activeProvider = await getActiveAiProvider();
-  if (!activeProvider) {
-    understandAiBtnEl.hidden = true;
-    return;
-  }
-  const apiKey = await getAiApiKey(activeProvider);
-  if (!apiKey) {
-    understandAiBtnEl.hidden = true;
-    return;
-  }
-
-  understandAiBtnEl.disabled = true;
-  understandAiBtnEl.textContent = "Pensando…";
-
-  const loadingItem = buildAiLoadingSection(AI_PROVIDERS[activeProvider].label);
-  understandSectionsEl.prepend(loadingItem);
-
-  try {
-    const rawText = await callAiProvider(activeProvider, apiKey, AI_UNDERSTAND_SYSTEM_PROMPT, buildPassagePrompt(context));
-    const parsed = parseAiPassageExplanation(rawText);
-    if (currentUnderstandContext === context) {
-      loadingItem.replaceWith(buildAiResultSection(AI_PROVIDERS[activeProvider].label, parsed, rawText));
-      // A IA já cobre tradução/significado/gramática -- o link de busca no
-      // Google só servia pra isso quando a análise local não tinha nada.
-      understandFallbackEl.hidden = true;
+  btn.addEventListener("click", async () => {
+    const apiKey = await getAiApiKey(provider);
+    if (!apiKey) {
+      btn.remove(); // a chave foi removida nas configurações enquanto o painel estava aberto
+      return;
     }
-  } catch (err) {
-    if (currentUnderstandContext === context) {
-      loadingItem.replaceWith(buildAiErrorSection(AI_PROVIDERS[activeProvider].label, err.message || "erro desconhecido"));
+
+    btn.disabled = true;
+    btn.textContent = "Pensando…";
+
+    const loadingItem = buildAiLoadingSection(providerLabel);
+    understandSectionsEl.prepend(loadingItem);
+
+    try {
+      const rawText = await callAiProvider(provider, apiKey, AI_UNDERSTAND_SYSTEM_PROMPT, buildPassagePrompt(context));
+      const parsed = parseAiPassageExplanation(rawText);
+      if (currentUnderstandContext === context) {
+        loadingItem.replaceWith(buildAiResultSection(providerLabel, parsed, rawText));
+        // A IA já cobre tradução/significado/gramática -- o link de busca no
+        // Google só servia pra isso quando a análise local não tinha nada.
+        understandFallbackEl.hidden = true;
+      }
+    } catch (err) {
+      if (currentUnderstandContext === context) {
+        loadingItem.replaceWith(buildAiErrorSection(providerLabel, err.message || "erro desconhecido"));
+      }
+    } finally {
+      if (currentUnderstandContext === context) {
+        btn.disabled = false;
+        btn.textContent = `✨ ${providerLabel} (perguntar de novo)`;
+      }
     }
-  } finally {
-    if (currentUnderstandContext === context) {
-      understandAiBtnEl.disabled = false;
-      understandAiBtnEl.textContent = "✨ Perguntar de novo";
-    }
-  }
-});
+  });
+
+  return btn;
+}
 
 selectionBarUnderstandBtnEl.addEventListener("click", openUnderstandPanel);
 understandBackdropEl.addEventListener("click", closeUnderstandPanel);
@@ -5754,9 +5746,7 @@ homeAvatarBtnEl.addEventListener("click", () => {
 
 // --- Configurações da IA (chave de API por provedor) ---
 
-// Qual provedor está selecionado nas ABAS da tela de configurações agora --
-// não confundir com o "provedor ativo no app" (getActiveAiProvider), que é
-// o que o botão "Perguntar à IA" realmente usa.
+// Qual provedor está selecionado nas ABAS da tela de configurações agora.
 let currentSettingsProvider = "claude";
 
 function setAiSettingsStatus(text, variant) {
@@ -5787,27 +5777,6 @@ async function refreshAiSettingsUI() {
     aiSettingsRemoveBtnEl.hidden = true;
     aiSettingsKeyInputEl.placeholder = provider.placeholder;
   }
-
-  // "IA usada no app": só aparece quando há mais de um provedor configurado
-  // ao mesmo tempo -- com 0 ou 1, não há nada pra escolher.
-  const configuredProviders = [];
-  for (const key of Object.keys(AI_PROVIDERS)) {
-    if (await getAiApiKey(key)) configuredProviders.push(key);
-  }
-  if (configuredProviders.length < 2) {
-    aiSettingsActiveRowEl.hidden = true;
-  } else {
-    aiSettingsActiveRowEl.hidden = false;
-    const activeProvider = await getActiveAiProvider();
-    aiSettingsActiveSelectEl.innerHTML = "";
-    for (const key of configuredProviders) {
-      const option = document.createElement("option");
-      option.value = key;
-      option.textContent = AI_PROVIDERS[key].label;
-      option.selected = key === activeProvider;
-      aiSettingsActiveSelectEl.appendChild(option);
-    }
-  }
 }
 
 for (const tab of aiSettingsProviderTabsEl.querySelectorAll(".ai-settings-provider-tab")) {
@@ -5837,14 +5806,6 @@ aiSettingsRemoveBtnEl.addEventListener("click", async () => {
   await removeAiApiKey(currentSettingsProvider);
   await refreshAiSettingsUI();
   showToast(`Chave do ${AI_PROVIDERS[currentSettingsProvider].label} removida.`);
-});
-
-aiSettingsActiveSelectEl.addEventListener("change", () => {
-  try {
-    localStorage.setItem(AI_ACTIVE_PROVIDER_STORAGE_KEY, aiSettingsActiveSelectEl.value);
-  } catch (err) {
-    // localStorage indisponível -- a preferência só não persiste
-  }
 });
 
 refreshAiSettingsUI();
