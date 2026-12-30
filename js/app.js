@@ -230,6 +230,7 @@ const understandVersionBadgeEl = document.getElementById("understand-version-bad
 const understandReferenceEl = document.getElementById("understand-reference");
 const understandSelectedTextEl = document.getElementById("understand-selected-text");
 const understandListenBtnEl = document.getElementById("understand-listen-btn");
+const understandAiBtnEl = document.getElementById("understand-ai-btn");
 const understandSectionsEl = document.getElementById("understand-sections");
 const understandFallbackEl = document.getElementById("understand-fallback");
 const understandSaveBtnEl = document.getElementById("understand-save-btn");
@@ -311,6 +312,10 @@ const homeHeaderEl = document.getElementById("home-header");
 const appHeaderEl = document.getElementById("app-header");
 const homeDarkModeBtnEl = document.getElementById("home-darkmode-btn");
 const homeNotificationsBtnEl = document.getElementById("home-notifications-btn");
+const aiSettingsKeyInputEl = document.getElementById("ai-settings-key-input");
+const aiSettingsStatusEl = document.getElementById("ai-settings-status");
+const aiSettingsSaveBtnEl = document.getElementById("ai-settings-save-btn");
+const aiSettingsRemoveBtnEl = document.getElementById("ai-settings-remove-btn");
 const notificationsCardEl = document.getElementById("notifications-card");
 const notifDailyToggleEl = document.getElementById("notif-daily-toggle");
 const notifStreakToggleEl = document.getElementById("notif-streak-toggle");
@@ -3478,6 +3483,190 @@ async function translateWord(word, from, to) {
   return result;
 }
 
+// --- IA do usuário (BYOK -- "bring your own key") ---
+//
+// O usuário cola a própria chave de API de um provedor de IA (por enquanto
+// só Claude/Anthropic) nas configurações da conta. A chave NUNCA é enviada
+// pra nenhum servidor nosso -- o app não tem servidor próprio, então as
+// chamadas vão direto do celular do usuário pro provedor escolhido. No app
+// instalado (nativo), a chave fica guardada criptografada no Keystore do
+// Android via capacitor-secure-storage-plugin; rodando fora do app nativo
+// (ex.: este mesmo código aberto num navegador comum), não há como usar
+// esse plugin -- cai num armazenamento só em memória (perdido ao recarregar
+// a página), nunca em localStorage, pra não arriscar expor a chave.
+const AI_API_KEY_STORAGE_PREFIX = "ai-api-key-";
+const inMemoryAiApiKeys = {};
+
+function getSecureStoragePlugin() {
+  const capacitor = window.Capacitor;
+  const isNative = !!(capacitor && capacitor.isNativePlatform && capacitor.isNativePlatform());
+  return (isNative && capacitor.Plugins && capacitor.Plugins.SecureStoragePlugin) || null;
+}
+
+async function saveAiApiKey(provider, apiKey) {
+  const plugin = getSecureStoragePlugin();
+  if (!plugin) {
+    inMemoryAiApiKeys[provider] = apiKey;
+    return;
+  }
+  await plugin.set({ key: AI_API_KEY_STORAGE_PREFIX + provider, value: apiKey });
+}
+
+async function getAiApiKey(provider) {
+  const plugin = getSecureStoragePlugin();
+  if (!plugin) return inMemoryAiApiKeys[provider] || null;
+  try {
+    const result = await plugin.get({ key: AI_API_KEY_STORAGE_PREFIX + provider });
+    return (result && result.value) || null;
+  } catch (err) {
+    return null; // nenhuma chave salva ainda pra esse provedor
+  }
+}
+
+async function removeAiApiKey(provider) {
+  const plugin = getSecureStoragePlugin();
+  if (!plugin) {
+    delete inMemoryAiApiKeys[provider];
+    return;
+  }
+  try {
+    await plugin.remove({ key: AI_API_KEY_STORAGE_PREFIX + provider });
+  } catch (err) {
+    // já não existia -- nada a fazer
+  }
+}
+
+// --- Chamada à API do Claude (Anthropic) ---
+//
+// Chamada direta do app pro servidor da Anthropic, com a chave do próprio
+// usuário -- "anthropic-dangerous-direct-browser-access" é o cabeçalho
+// oficial da Anthropic pra autorizar exatamente esse uso (chamada direta do
+// navegador/WebView, sem servidor no meio). Modelo Haiku: rápido e barato,
+// ideal pra essas respostas curtas.
+const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
+const CLAUDE_MODEL = "claude-haiku-5-5";
+
+async function callClaudeAPI(apiKey, systemPrompt, userPrompt) {
+  const response = await fetch(CLAUDE_API_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: CLAUDE_MODEL,
+      max_tokens: 1024,
+      system: systemPrompt,
+      messages: [{ role: "user", content: userPrompt }],
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const message = (errBody && errBody.error && errBody.error.message) || `Erro ${response.status} na API da IA`;
+    throw new Error(message);
+  }
+
+  const data = await response.json();
+  const textBlock = (data.content || []).find((block) => block.type === "text");
+  if (!textBlock || !textBlock.text) throw new Error("A IA não devolveu nenhum texto");
+  return textBlock.text;
+}
+
+// Pede pra IA explicar o TRECHO selecionado (não o versículo inteiro),
+// usando o versículo completo (inglês + português) só como contexto. A
+// resposta vem organizada em 4 seções fixas, que depois são separadas por
+// parseAiPassageExplanation -- formato pedido no próprio prompt, sem
+// depender de "structured outputs" pra manter a chamada simples (raw HTTP).
+const CLAUDE_UNDERSTAND_SYSTEM_PROMPT = `Você ajuda um estudante brasileiro de inglês que está lendo a Bíblia a entender um TRECHO específico que ele selecionou dentro de um versículo.
+Responda SEMPRE em português do Brasil, de forma direta e didática, sem saudação nem comentário fora do pedido.
+Organize a resposta EXATAMENTE nestas 4 seções, cada uma numa linha própria, com o cabeçalho entre colchetes seguido de dois-pontos:
+[TRADUÇÃO]: a tradução natural do TRECHO selecionado para o português (não o versículo inteiro, só o trecho).
+[SIGNIFICADO]: o que o trecho quer dizer nesse contexto, em 1 a 3 frases simples.
+[GRAMÁTICA]: 1 ou 2 observações gramaticais relevantes sobre esse trecho em inglês (tempo verbal, estrutura, palavra arcaica, etc.) -- só o que for realmente útil pra quem está aprendendo; se não houver nada relevante, escreva apenas "Nada digno de nota aqui.".
+[EXEMPLO]: uma frase curta e simples em inglês moderno usando a mesma estrutura ou palavra-chave do trecho, seguida da tradução em português entre parênteses.
+Não adicione nenhuma seção além dessas 4. Nunca invente um fato bíblico ou linguístico do qual você não tenha certeza -- nesse caso, diga que não tem certeza em vez de inventar.`;
+
+function buildPassagePrompt(context) {
+  const enText = getEnglishText(context.verse);
+  const ptText = context.verse.pt;
+  const lines = [
+    `Referência: ${context.book.pt} ${context.chapter}:${context.verseNumber}`,
+    `Versículo completo em inglês: "${enText}"`,
+  ];
+  if (ptText) lines.push(`Versículo completo em português (tradução já existente, de referência): "${ptText}"`);
+  lines.push(`Trecho selecionado pelo usuário dentro desse versículo: "${context.selectedText}"`);
+  return lines.join("\n");
+}
+
+const AI_PASSAGE_SECTION_LABELS = {
+  TRADUÇÃO: "Tradução",
+  SIGNIFICADO: "Significado",
+  GRAMÁTICA: "Gramática",
+  EXEMPLO: "Exemplo",
+};
+
+function parseAiPassageExplanation(text) {
+  const pattern = /\[(TRADUÇÃO|SIGNIFICADO|GRAMÁTICA|EXEMPLO)\]:\s*/g;
+  const matches = [...text.matchAll(pattern)];
+  const sections = {};
+  for (let i = 0; i < matches.length; i++) {
+    const name = matches[i][1];
+    const start = matches[i].index + matches[i][0].length;
+    const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
+    sections[name] = text.slice(start, end).trim();
+  }
+  return sections;
+}
+
+function buildAiUnderstandSection(bodyBuilder) {
+  return buildUnderstandItem("✨ Explicação da IA (Claude)", bodyBuilder, true);
+}
+
+function buildAiLoadingSection() {
+  return buildAiUnderstandSection((body) => {
+    const p = document.createElement("p");
+    p.textContent = "Pensando…";
+    body.appendChild(p);
+  });
+}
+
+function buildAiResultSection(parsedSections, rawText) {
+  return buildAiUnderstandSection((body) => {
+    let anySection = false;
+    for (const [key, label] of Object.entries(AI_PASSAGE_SECTION_LABELS)) {
+      if (!parsedSections[key]) continue;
+      anySection = true;
+      const p = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = `${label}: `;
+      p.appendChild(strong);
+      p.appendChild(document.createTextNode(parsedSections[key]));
+      body.appendChild(p);
+    }
+    if (!anySection) {
+      const p = document.createElement("p");
+      p.textContent = rawText;
+      body.appendChild(p);
+    }
+    const disclaimer = document.createElement("p");
+    disclaimer.className = "understand-ai-disclaimer";
+    disclaimer.textContent = "Gerado por IA (Claude) — pode conter erros, confira com atenção.";
+    body.appendChild(disclaimer);
+  });
+}
+
+function buildAiErrorSection(message) {
+  return buildAiUnderstandSection((body) => {
+    const p = document.createElement("p");
+    p.textContent = `Não foi possível obter a explicação da IA agora (${message}). A análise abaixo continua disponível normalmente.`;
+    body.appendChild(p);
+  });
+}
+
 // Busca a tradução de uma palavra do vocabulário que ficou sem tradução
 // salva (ex.: entradas antigas, de antes de uma correção, ou uma falha
 // pontual da API na hora de salvar). Evita duas buscas em paralelo para a
@@ -3992,7 +4181,7 @@ function renderUnderstandSections(context, analysis) {
   }
 }
 
-function openUnderstandPanel() {
+async function openUnderstandPanel() {
   if (!pendingSelectionContext) return;
   const context = pendingSelectionContext;
   currentUnderstandContext = context;
@@ -4007,9 +4196,19 @@ function openUnderstandPanel() {
   currentUnderstandContext.analysis = analysis;
   renderUnderstandSections(context, analysis);
 
+  understandAiBtnEl.textContent = "✨ Perguntar à IA (Claude)";
+  understandAiBtnEl.disabled = false;
+  understandAiBtnEl.hidden = true; // só aparece se houver chave configurada, checado abaixo
+
   window.getSelection().removeAllRanges();
   hideSelectionBar();
   understandOverlayEl.hidden = false;
+
+  const apiKey = await getAiApiKey("claude");
+  // Evita reaparecer o botão fora de hora caso o usuário já tenha fechado
+  // o painel (ou aberto outro trecho) enquanto essa checagem rodava.
+  if (currentUnderstandContext !== context) return;
+  understandAiBtnEl.hidden = !apiKey;
 }
 
 function closeUnderstandPanel() {
@@ -4017,6 +4216,46 @@ function closeUnderstandPanel() {
   understandSectionsEl.innerHTML = "";
   currentUnderstandContext = null;
 }
+
+// Só aparece quando o usuário tem uma chave de API do Claude configurada
+// (ver openUnderstandPanel) -- sem chave, o painel continua exatamente como
+// sempre foi (análise local + link de busca no Google quando necessário).
+understandAiBtnEl.addEventListener("click", async () => {
+  if (!currentUnderstandContext) return;
+  const context = currentUnderstandContext;
+
+  const apiKey = await getAiApiKey("claude");
+  if (!apiKey) {
+    understandAiBtnEl.hidden = true;
+    return;
+  }
+
+  understandAiBtnEl.disabled = true;
+  understandAiBtnEl.textContent = "Pensando…";
+
+  const loadingItem = buildAiLoadingSection();
+  understandSectionsEl.prepend(loadingItem);
+
+  try {
+    const rawText = await callClaudeAPI(apiKey, CLAUDE_UNDERSTAND_SYSTEM_PROMPT, buildPassagePrompt(context));
+    const parsed = parseAiPassageExplanation(rawText);
+    if (currentUnderstandContext === context) {
+      loadingItem.replaceWith(buildAiResultSection(parsed, rawText));
+      // A IA já cobre tradução/significado/gramática -- o link de busca no
+      // Google só servia pra isso quando a análise local não tinha nada.
+      understandFallbackEl.hidden = true;
+    }
+  } catch (err) {
+    if (currentUnderstandContext === context) {
+      loadingItem.replaceWith(buildAiErrorSection(err.message || "erro desconhecido"));
+    }
+  } finally {
+    if (currentUnderstandContext === context) {
+      understandAiBtnEl.disabled = false;
+      understandAiBtnEl.textContent = "✨ Perguntar de novo";
+    }
+  }
+});
 
 selectionBarUnderstandBtnEl.addEventListener("click", openUnderstandPanel);
 understandBackdropEl.addEventListener("click", closeUnderstandPanel);
@@ -5306,6 +5545,52 @@ initAuthUI();
 homeAvatarBtnEl.addEventListener("click", () => {
   document.getElementById("account-card").scrollIntoView({ behavior: "smooth", block: "center" });
 });
+
+// --- Configurações da IA (chave de API do Claude) ---
+
+function setAiSettingsStatus(text, variant) {
+  aiSettingsStatusEl.textContent = text;
+  aiSettingsStatusEl.classList.toggle("ai-settings-status--active", variant === "active");
+  aiSettingsStatusEl.classList.toggle("ai-settings-status--error", variant === "error");
+}
+
+async function refreshAiSettingsUI() {
+  const apiKey = await getAiApiKey("claude");
+  if (apiKey) {
+    setAiSettingsStatus("✓ Chave configurada", "active");
+    aiSettingsRemoveBtnEl.hidden = false;
+    aiSettingsKeyInputEl.value = "";
+    aiSettingsKeyInputEl.placeholder = "sk-ant-••••••••  (já salva -- cole outra pra trocar)";
+  } else {
+    setAiSettingsStatus("Nenhuma chave configurada — o app usa só os recursos gratuitos de sempre.", null);
+    aiSettingsRemoveBtnEl.hidden = true;
+    aiSettingsKeyInputEl.placeholder = "sk-ant-...";
+  }
+}
+
+aiSettingsSaveBtnEl.addEventListener("click", async () => {
+  const value = aiSettingsKeyInputEl.value.trim();
+  if (!value) return;
+
+  aiSettingsSaveBtnEl.disabled = true;
+  try {
+    await saveAiApiKey("claude", value);
+    await refreshAiSettingsUI();
+    showToast("Chave de IA salva neste aparelho.");
+  } catch (err) {
+    setAiSettingsStatus("Não foi possível salvar a chave neste aparelho.", "error");
+  } finally {
+    aiSettingsSaveBtnEl.disabled = false;
+  }
+});
+
+aiSettingsRemoveBtnEl.addEventListener("click", async () => {
+  await removeAiApiKey("claude");
+  await refreshAiSettingsUI();
+  showToast("Chave de IA removida.");
+});
+
+refreshAiSettingsUI();
 
 // --- Lições: exercícios de tradução gerados a partir da própria Bíblia do
 // app (versículos conhecidos + palavras do glossário/vocabulário salvo),

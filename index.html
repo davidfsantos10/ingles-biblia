@@ -315,6 +315,29 @@
         </div>
       </div>
 
+      <div class="home-card" id="ai-settings-card">
+        <p class="home-ac-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg>
+          IA (CLAUDE)
+        </p>
+        <p class="ai-settings-intro">
+          Cole sua própria chave de API da Anthropic (Claude) para que o app use uma IA de verdade ao explicar
+          trechos selecionados — tradução, significado e gramática mais ricos. Sua chave fica guardada só neste
+          aparelho, de forma criptografada, e nunca é enviada para nossos servidores: as chamadas vão direto do
+          seu celular para a Anthropic.
+        </p>
+        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" class="ai-settings-get-key-link">Criar uma chave de API gratuita &#8594;</a>
+
+        <div class="ai-settings-field-row">
+          <input type="password" id="ai-settings-key-input" class="auth-modal-input" placeholder="sk-ant-..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </div>
+        <p id="ai-settings-status" class="ai-settings-status"></p>
+        <div class="ai-settings-actions">
+          <button type="button" id="ai-settings-save-btn" class="ai-settings-save-btn">Salvar chave</button>
+          <button type="button" id="ai-settings-remove-btn" class="ai-settings-remove-btn" hidden>Remover chave</button>
+        </div>
+      </div>
+
       <div class="home-card" id="notifications-card">
         <p class="home-ac-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -689,6 +712,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.2 8.8a5 5 0 0 1 0 6.4"/><path d="M18.8 6.2a8.5 8.5 0 0 1 0 11.6"/></svg>
           Ouvir trecho
         </button>
+
+        <button type="button" id="understand-ai-btn" class="understand-ai-btn" hidden>✨ Perguntar à IA (Claude)</button>
 
         <div id="understand-sections" class="understand-sections"></div>
 
