@@ -3632,7 +3632,7 @@ async function nativeHttpPost(url, headers, bodyObject) {
   const httpPlugin = isNative && capacitor.Plugins && capacitor.Plugins.CapacitorHttp;
 
   if (httpPlugin) {
-    const response = await httpPlugin.post({ url, headers, data: bodyObject });
+    const response = await httpPlugin.post({ url, headers: { "content-type": "application/json", ...headers }, data: bodyObject });
     if (response.status < 200 || response.status >= 300) {
       const message = (response.data && response.data.error && response.data.error.message) || `Erro ${response.status} na API da IA`;
       throw new Error(message);
